@@ -1,0 +1,506 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Peon Rate Limiter — Stop Poking Me!</title>
+<style>
+  :root {
+    --bg: #1d2417;
+    --panel: #2b3320;
+    --panel-2: #333d26;
+    --parchment: #e8dcc0;
+    --ink: #2a2113;
+    --gold: #d8b04a;
+    --green: #6fae4a;
+    --red: #d1543a;
+    --amber: #e0a53a;
+    --muted: #9aa383;
+    --border: #46512f;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: radial-gradient(circle at 50% -10%, #35401f, var(--bg));
+    color: #e6e9dd;
+    font-family: "Trebuchet MS", "Segoe UI", system-ui, sans-serif;
+    min-height: 100vh;
+  }
+  header {
+    padding: 22px 20px 10px;
+    text-align: center;
+    border-bottom: 2px solid var(--border);
+  }
+  header h1 {
+    margin: 0;
+    font-size: clamp(22px, 4vw, 34px);
+    color: var(--gold);
+    letter-spacing: 0.5px;
+    text-shadow: 0 2px 0 #000;
+  }
+  header p {
+    margin: 6px auto 0;
+    max-width: 720px;
+    color: var(--muted);
+    font-size: 14px;
+    line-height: 1.5;
+  }
+
+  .controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px 14px;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    background: rgba(0,0,0,0.2);
+    border-bottom: 2px solid var(--border);
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    backdrop-filter: blur(3px);
+  }
+  button {
+    font-family: inherit;
+    font-weight: 700;
+    cursor: pointer;
+    border-radius: 8px;
+    border: 2px solid #000;
+    padding: 9px 14px;
+    color: #1a1a1a;
+    background: linear-gradient(#e9c96a, var(--gold));
+    box-shadow: 0 2px 0 #000, inset 0 1px 0 rgba(255,255,255,.4);
+    transition: transform .05s;
+  }
+  button:active { transform: translateY(2px); box-shadow: 0 0 0 #000; }
+  button.ghost { background: linear-gradient(#3a4529, #2b3320); color: #e6e9dd; }
+  button.danger { background: linear-gradient(#e07a63, var(--red)); color: #fff; }
+  button.on { outline: 3px solid var(--green); }
+  .ctrl-group { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+  input[type=range] { width: 120px; accent-color: var(--gold); }
+  .sep { width: 1px; height: 28px; background: var(--border); }
+
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+    gap: 18px;
+    padding: 22px;
+    max-width: 1400px;
+    margin: 0 auto;
+  }
+
+  .limiter {
+    background: linear-gradient(var(--panel-2), var(--panel));
+    border: 2px solid var(--border);
+    border-radius: 14px;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .limiter h2 { margin: 0; font-size: 18px; color: var(--gold); }
+  .limiter .desc { font-size: 12px; color: var(--muted); line-height: 1.45; min-height: 34px; }
+
+  /* Peon */
+  .peon {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    background: rgba(0,0,0,0.25);
+    border-radius: 10px;
+    padding: 10px;
+    border: 1px solid var(--border);
+  }
+  .face {
+    width: 58px; height: 58px; flex: 0 0 58px;
+    border-radius: 12px;
+    display: grid; place-items: center;
+    font-size: 34px;
+    background: #4a7a2e;
+    border: 2px solid #000;
+    transition: background .25s;
+  }
+  .face.shake { animation: shake .25s infinite; }
+  @keyframes shake {
+    0%,100% { transform: translate(0,0) rotate(0); }
+    25% { transform: translate(-2px,1px) rotate(-3deg); }
+    75% { transform: translate(2px,-1px) rotate(3deg); }
+  }
+  .bubble {
+    flex: 1;
+    background: var(--parchment);
+    color: var(--ink);
+    border-radius: 10px;
+    padding: 8px 10px;
+    font-size: 13px;
+    font-weight: 700;
+    position: relative;
+    min-height: 40px;
+    display: flex; align-items: center;
+  }
+  .bubble::before {
+    content: "";
+    position: absolute; left: -8px; top: 18px;
+    border: 6px solid transparent;
+    border-right-color: var(--parchment);
+  }
+
+  /* mood meter */
+  .mood { height: 8px; border-radius: 5px; background: rgba(0,0,0,.3); overflow: hidden; }
+  .mood > div {
+    height: 100%; width: 0%;
+    background: linear-gradient(90deg, var(--green), var(--amber), var(--red));
+    transition: width .2s;
+  }
+
+  /* visualization area */
+  .viz { height: 120px; position: relative; }
+
+  /* bucket (token + leaky) */
+  .bucket {
+    position: absolute; bottom: 0; left: 50%; transform: translateX(-50%);
+    width: 90px; height: 110px;
+    border: 3px solid #000; border-top: none;
+    border-radius: 0 0 14px 14px;
+    background: rgba(0,0,0,.25);
+    overflow: hidden;
+  }
+  .fill {
+    position: absolute; bottom: 0; left: 0; right: 0;
+    background: linear-gradient(#7fc0f0, #3a83c9);
+    transition: height .15s linear;
+  }
+  .fill.leaky { background: linear-gradient(#c58ff0, #7d3ac9); }
+
+  /* fixed window bar */
+  .window {
+    position: absolute; left: 10%; right: 10%; bottom: 20px; top: 10px;
+    border: 3px solid #000; border-radius: 8px;
+    background: rgba(0,0,0,.25); overflow: hidden;
+  }
+  .window .wfill {
+    position: absolute; bottom: 0; left: 0; right: 0;
+    background: linear-gradient(#f0c96a, #c99a2a);
+    transition: height .1s linear;
+  }
+  .window .reset-line { position:absolute; bottom:-18px; left:0; right:0; text-align:center; font-size:11px; color:var(--muted); }
+
+  .stats { display: flex; gap: 8px; }
+  .stat {
+    flex: 1; text-align: center;
+    background: rgba(0,0,0,.25); border-radius: 8px; padding: 6px 4px;
+    border: 1px solid var(--border);
+  }
+  .stat .n { font-size: 20px; font-weight: 800; }
+  .stat .l { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; }
+  .n.ok { color: var(--green); } .n.no { color: var(--red); }
+
+  .pokes { display: flex; gap: 3px; height: 14px; align-items: center; flex-wrap: nowrap; overflow: hidden; }
+  .poke-dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 8px; }
+  .poke-dot.ok { background: var(--green); }
+  .poke-dot.no { background: var(--red); }
+
+  footer { text-align: center; padding: 10px 20px 30px; color: var(--muted); font-size: 12px; }
+  .cfg { display:flex; gap:10px; font-size:11px; color:var(--muted); flex-wrap:wrap; }
+  .cfg label { display:flex; flex-direction:column; gap:2px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>⚒️ The Peon Rate Limiter</h1>
+  <p>Every request is a <b>poke</b> at a Peon. Each rate-limiting algorithm below is fed the <b>exact same</b> stream of pokes — watch how differently each one gets annoyed. A happy Peon serves your request (200); a furious one swats it away (429).</p>
+</header>
+
+<div class="controls">
+  <button id="poke">👉 Poke once</button>
+  <button id="burst">💥 Burst ×10</button>
+  <button id="flood" class="ghost">🌊 Flood</button>
+  <div class="sep"></div>
+  <div class="ctrl-group">
+    <span>Drip rate</span>
+    <input type="range" id="rate" min="0" max="30" value="0" step="1">
+    <span id="rateLabel">off</span>
+  </div>
+  <div class="sep"></div>
+  <button id="reset" class="danger">↺ Reset</button>
+</div>
+
+<div class="grid" id="grid"></div>
+
+<footer>
+  Prototype · limits are intentionally tiny so you hit them fast.
+  <br>Green dot = served (200) · Red dot = throttled (429). Same stream feeds every Peon.
+</footer>
+
+<script>
+// ---------- Peon mood: shared across all limiters ----------
+// pressure in [0,1] -> mood level 0..4
+const MOODS = [
+  { emoji: "🙂", color: "#4a7a2e", lines: ["Ready to work!", "Yes?", "Something need doing?", "Hmm?"] },
+  { emoji: "😐", color: "#6a7a2e", lines: ["Me busy...", "What now?", "Work work.", "Okay okay."] },
+  { emoji: "😒", color: "#8a7a2e", lines: ["Why you poking me?", "Enough already.", "I'm working!", "Slow down."] },
+  { emoji: "😠", color: "#a85a2e", lines: ["Stop it!", "Quit poking!", "Leave me alone!", "Grr..."] },
+  { emoji: "🤬", color: "#c0392b", lines: ["NO TIME FOR PLAY!", "STOP TOUCHING ME!", "ME NOT THAT KIND OF ORC!", "ENOUGH!!"] },
+];
+
+// ---------- limiter implementations ----------
+// each returns { allow: bool, fill: 0..1 (visual), pressure: 0..1 }
+function makeTokenBucket(cap, refillPerSec) {
+  let tokens = cap, last = performance.now();
+  return {
+    name: "Token Bucket",
+    desc: "Tokens drip in at a steady rate up to a cap. Each request spends one. Saved-up tokens allow bursts, then it throttles.",
+    cfg: `cap ${cap} · +${refillPerSec}/s`,
+    visual: "bucket",
+    tick(now) { tokens = Math.min(cap, tokens + (now - last) / 1000 * refillPerSec); last = now; },
+    request(now) {
+      this.tick(now);
+      const allow = tokens >= 1;
+      if (allow) tokens -= 1;
+      return { allow, fill: tokens / cap, pressure: 1 - tokens / cap };
+    },
+    state(now) { this.tick(now); return { fill: tokens / cap, pressure: 1 - tokens / cap }; }
+  };
+}
+function makeLeakyBucket(cap, leakPerSec) {
+  let level = 0, last = performance.now(); // level = queued work
+  return {
+    name: "Leaky Bucket",
+    desc: "Requests pour into a bucket that leaks at a constant rate. Overflow is dropped. Smooths bursts into a steady drain.",
+    cfg: `cap ${cap} · -${leakPerSec}/s`,
+    visual: "leaky",
+    tick(now) { level = Math.max(0, level - (now - last) / 1000 * leakPerSec); last = now; },
+    request(now) {
+      this.tick(now);
+      const allow = level < cap;
+      if (allow) level += 1;
+      return { allow, fill: level / cap, pressure: level / cap };
+    },
+    state(now) { this.tick(now); return { fill: level / cap, pressure: level / cap }; }
+  };
+}
+function makeFixedWindow(limit, windowMs) {
+  let count = 0, winStart = performance.now();
+  return {
+    name: "Fixed Window",
+    desc: "Counts requests in a fixed time window, then hard-resets. Simple — but a burst straddling the reset can sneak through 2× the limit.",
+    cfg: `${limit} / ${windowMs/1000}s`,
+    visual: "window",
+    tick(now) { if (now - winStart >= windowMs) { winStart = now; count = 0; } },
+    request(now) {
+      this.tick(now);
+      const allow = count < limit;
+      if (allow) count += 1;
+      return { allow, fill: count / limit, pressure: count / limit, resetSec: (windowMs - (now - winStart)) / 1000 };
+    },
+    state(now) { this.tick(now); return { fill: count / limit, pressure: count / limit, resetSec: (windowMs - (now - winStart)) / 1000 }; }
+  };
+}
+function makeSlidingLog(limit, windowMs) {
+  let log = []; // timestamps of served requests
+  const prune = (now) => { while (log.length && now - log[0] >= windowMs) log.shift(); };
+  return {
+    name: "Sliding Window Log",
+    desc: "Remembers the timestamp of every request in the trailing window. Exact and fair — no boundary bursts — but memory grows with traffic.",
+    cfg: `${limit} / ${windowMs/1000}s (exact)`,
+    visual: "window",
+    request(now) {
+      prune(now);
+      const allow = log.length < limit;
+      if (allow) log.push(now);
+      return { allow, fill: log.length / limit, pressure: log.length / limit };
+    },
+    state(now) { prune(now); return { fill: log.length / limit, pressure: log.length / limit }; }
+  };
+}
+function makeSlidingCounter(limit, windowMs) {
+  let prev = 0, curr = 0, winStart = performance.now();
+  const roll = (now) => {
+    const elapsed = now - winStart;
+    if (elapsed >= 2 * windowMs) { prev = 0; curr = 0; winStart = now; }
+    else if (elapsed >= windowMs) { prev = curr; curr = 0; winStart += windowMs; }
+  };
+  const estimate = (now) => {
+    const frac = Math.min(1, (now - winStart) / windowMs); // how far into current window
+    return prev * (1 - frac) + curr;
+  };
+  return {
+    name: "Sliding Window Counter",
+    desc: "Approximates the sliding window by weighting the previous window's count by how much of it still overlaps. Cheap, and smooths the fixed-window burst.",
+    cfg: `${limit} / ${windowMs/1000}s (approx)`,
+    visual: "window",
+    request(now) {
+      roll(now);
+      const est = estimate(now);
+      const allow = est < limit;
+      if (allow) curr += 1;
+      const e = estimate(now);
+      return { allow, fill: e / limit, pressure: e / limit, resetSec: (windowMs - (now - winStart)) / 1000 };
+    },
+    state(now) { roll(now); const e = estimate(now); return { fill: e / limit, pressure: e / limit, resetSec: (windowMs - (now - winStart)) / 1000 }; }
+  };
+}
+function makeConcurrency(maxSlots, holdMs) {
+  let inflight = []; // release timestamps of active requests
+  const release = (now) => { inflight = inflight.filter(t => t > now); };
+  return {
+    name: "Concurrency Limit",
+    desc: "A different axis: caps how many requests run at once, not how many per second. Each accepted request holds a slot until it finishes; extra callers are turned away.",
+    cfg: `${maxSlots} in-flight · ~${holdMs/1000}s each`,
+    visual: "bucket",
+    request(now) {
+      release(now);
+      const allow = inflight.length < maxSlots;
+      if (allow) inflight.push(now + holdMs);
+      return { allow, fill: inflight.length / maxSlots, pressure: inflight.length / maxSlots };
+    },
+    state(now) { release(now); return { fill: inflight.length / maxSlots, pressure: inflight.length / maxSlots }; }
+  };
+}
+
+// ---------- build UI ----------
+const limiters = [
+  makeTokenBucket(10, 3),
+  makeLeakyBucket(10, 3),
+  makeFixedWindow(10, 4000),
+  makeSlidingLog(10, 4000),
+  makeSlidingCounter(10, 4000),
+  makeConcurrency(6, 1500),
+];
+
+const grid = document.getElementById("grid");
+const panels = limiters.map((lim) => {
+  const el = document.createElement("div");
+  el.className = "limiter";
+  el.innerHTML = `
+    <h2>${lim.name}</h2>
+    <div class="cfg">${lim.cfg}</div>
+    <div class="desc">${lim.desc}</div>
+    <div class="peon">
+      <div class="face">🙂</div>
+      <div class="bubble">Ready to work!</div>
+    </div>
+    <div class="mood"><div></div></div>
+    <div class="viz"></div>
+    <div class="stats">
+      <div class="stat"><div class="n ok" data-ok>0</div><div class="l">Served 200</div></div>
+      <div class="stat"><div class="n no" data-no>0</div><div class="l">Throttled 429</div></div>
+      <div class="stat"><div class="n" data-pct>—</div><div class="l">Accept %</div></div>
+    </div>
+    <div class="pokes"></div>
+  `;
+  grid.appendChild(el);
+  const viz = el.querySelector(".viz");
+  if (lim.visual === "bucket" || lim.visual === "leaky") {
+    viz.innerHTML = `<div class="bucket"><div class="fill ${lim.visual==='leaky'?'leaky':''}"></div></div>`;
+  } else {
+    viz.innerHTML = `<div class="window"><div class="wfill"></div><div class="reset-line"></div></div>`;
+  }
+  return {
+    lim, el,
+    face: el.querySelector(".face"),
+    bubble: el.querySelector(".bubble"),
+    mood: el.querySelector(".mood > div"),
+    fill: el.querySelector(".fill"),
+    wfill: el.querySelector(".wfill"),
+    resetLine: el.querySelector(".reset-line"),
+    pokes: el.querySelector(".pokes"),
+    okEl: el.querySelector("[data-ok]"),
+    noEl: el.querySelector("[data-no]"),
+    pctEl: el.querySelector("[data-pct]"),
+    ok: 0, no: 0,
+    lastMood: -1, lastSpeak: 0,
+  };
+});
+
+// ---------- dispatch a poke to every limiter ----------
+function poke() {
+  const now = performance.now();
+  panels.forEach(p => {
+    const r = p.lim.request(now);
+    if (r.allow) p.ok++; else p.no++;
+    // mood: blend current pressure with a recent-rejection nudge
+    const pressure = Math.min(1, r.pressure + (r.allow ? 0 : 0.15));
+    updatePeon(p, pressure, !r.allow, now);
+    // poke trail
+    const dot = document.createElement("div");
+    dot.className = "poke-dot " + (r.allow ? "ok" : "no");
+    p.pokes.appendChild(dot);
+    while (p.pokes.children.length > 40) p.pokes.removeChild(p.pokes.firstChild);
+    // stats
+    p.okEl.textContent = p.ok;
+    p.noEl.textContent = p.no;
+    const tot = p.ok + p.no;
+    p.pctEl.textContent = tot ? Math.round(p.ok / tot * 100) + "%" : "—";
+  });
+}
+
+function updatePeon(p, pressure, rejected, now) {
+  const level = Math.min(4, Math.floor(pressure * 5));
+  p.mood.style.width = (pressure * 100) + "%";
+  const m = MOODS[level];
+  p.face.textContent = m.emoji;
+  p.face.style.background = m.color;
+  p.face.classList.toggle("shake", level >= 3);
+  // only change speech line occasionally or on mood change, so it's readable
+  if (level !== p.lastMood || now - p.lastSpeak > 900) {
+    p.bubble.textContent = m.lines[Math.floor(Math.random() * m.lines.length)];
+    p.lastSpeak = now;
+    p.lastMood = level;
+  }
+}
+
+// ---------- animation loop: keeps visuals live even when idle ----------
+function frame() {
+  const now = performance.now();
+  panels.forEach(p => {
+    const s = p.lim.state(now);
+    if (p.fill) p.fill.style.height = (s.fill * 100) + "%";
+    if (p.wfill) p.wfill.style.height = (s.fill * 100) + "%";
+    if (p.resetLine) p.resetLine.textContent = s.resetSec !== undefined ? "resets in " + Math.max(0, s.resetSec).toFixed(1) + "s" : "trailing window";
+    // decay mood toward current pressure when idle (no rejection nudge)
+    const level = Math.min(4, Math.floor(s.pressure * 5));
+    if (level < p.lastMood) {
+      p.mood.style.width = (s.pressure * 100) + "%";
+      const m = MOODS[level];
+      p.face.textContent = m.emoji;
+      p.face.style.background = m.color;
+      p.face.classList.toggle("shake", level >= 3);
+      if (now - p.lastSpeak > 1400) {
+        p.bubble.textContent = m.lines[Math.floor(Math.random() * m.lines.length)];
+        p.lastSpeak = now; p.lastMood = level;
+      }
+    }
+  });
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+// ---------- controls ----------
+document.getElementById("poke").onclick = poke;
+document.getElementById("burst").onclick = () => { for (let i=0;i<10;i++) setTimeout(poke, i*30); };
+
+let flooding = false, floodTimer = null;
+const floodBtn = document.getElementById("flood");
+floodBtn.onclick = () => {
+  flooding = !flooding;
+  floodBtn.classList.toggle("on", flooding);
+  floodBtn.textContent = flooding ? "🌊 Flooding…" : "🌊 Flood";
+  if (flooding) floodTimer = setInterval(poke, 90);
+  else clearInterval(floodTimer);
+};
+
+let dripTimer = null;
+const rate = document.getElementById("rate"), rateLabel = document.getElementById("rateLabel");
+rate.oninput = () => {
+  const r = +rate.value;
+  clearInterval(dripTimer);
+  if (r === 0) { rateLabel.textContent = "off"; return; }
+  rateLabel.textContent = r + "/s";
+  dripTimer = setInterval(poke, 1000 / r);
+};
+
+document.getElementById("reset").onclick = () => location.reload();
+</script>
+</body>
+</html>
